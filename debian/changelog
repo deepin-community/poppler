@@ -1,3 +1,9 @@
+poppler (22.12.0-2+deb12u3deepin4) unstable; urgency=medium
+
+  * Bump version to 22.12.0-2+deb12u3deepin4
+
+ -- pengfeixx <913890897@qq.com>  Tue, 15 Dec 2026 15:33:55 +0800
+
 poppler (22.12.0-2+deb12u3deepin3) unstable; urgency=medium
 
   * fix(cve): CVE-2026-131846 (medium) - SplashOutputDev: Fix ICC based
