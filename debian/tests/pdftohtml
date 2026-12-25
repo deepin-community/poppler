@@ -1,0 +1,162 @@
+#!/usr/bin/python3
+"""Regression test for the pdftohtml font-name and metadata XSS fixes.
+
+Covers CVE-2026-158800 (font names emitted into the CSS <style> block and
+the XML fontspec family attribute) and CVE-2026-158801 (date metadata
+emitted into the HTML <meta name="date"> element).
+"""
+
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def make_pdf(path, basefont, dates=None):
+    """Write a minimal one-page PDF using `basefont` as /BaseFont."""
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /" + basefont
+            + " /Encoding /WinAnsiEncoding >>"
+        ).encode("latin-1"),
+    ]
+    stream = b"BT /F1 12 Tf 10 50 Td (Hello) Tj ET"
+    objs.append(
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n"
+        + stream + b"\nendstream"
+    )
+    info = []
+    for key, value in dates or []:
+        info.append("/" + key + " (" + value + ")")
+    if info:
+        objs.append(("<< " + " ".join(info) + " >>").encode("latin-1"))
+
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objs, 1):
+        offsets.append(len(data))
+        data += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(data)
+    data += f"xref\n0 {len(objs) + 1}\n".encode()
+    data += b"0000000000 65535 f \n"
+    for offset in offsets:
+        data += f"{offset:010d} 00000 n \n".encode()
+    trailer = f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R"
+    if info:
+        trailer += f" /Info {len(objs)} 0 R"
+    data += (trailer + "\n>>\nstartxref\n" + str(xref) + "\n%%EOF\n").encode()
+    Path(path).write_bytes(data)
+
+
+def convert(pdf, workdir, *options):
+    workdir.mkdir(parents=True)
+    subprocess.run(
+        ["pdftohtml", "-q", *options, str(pdf), "out"],
+        cwd=workdir,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def font_family_html_line(html):
+    for line in html.splitlines():
+        if b".ft00{" in line:
+            return line
+    raise AssertionError("no .ft00 CSS rule found in pdftohtml HTML output")
+
+
+with tempfile.TemporaryDirectory() as tmp_name:
+    tmp = Path(tmp_name)
+
+    # CVE-2026-158800: a malicious /BaseFont must not break out of <style>
+    # or the XML family attribute.
+    malicious_font = 'A</style><script>document.title="SCRIPT RAN"</script>'
+    style_pdf = tmp / "style.pdf"
+    make_pdf(
+        style_pdf,
+        "A#3C#2Fstyle#3E#3Cscript#3Edocument.title#3D#22SCRIPT#20RAN#22#3C#2Fscript#3E",
+        dates=[("ModDate", "D:20261224195959+00'00'")],
+    )
+
+    html_dir = tmp / "style-html"
+    convert(style_pdf, html_dir, "-noframes", "-c")
+    html = (html_dir / "out.html").read_bytes()
+    assert b"<script" not in html.lower(), "injected script tag in HTML output"
+    css_line = font_family_html_line(html)
+    assert b"</style>" not in css_line, "font name closed the CSS <style> element"
+    assert b"\\3c " in css_line.lower(), "font name was not CSS-escaped"
+
+    xml_dir = tmp / "style-xml"
+    convert(style_pdf, xml_dir, "-xml")
+    root = ET.parse(xml_dir / "out.xml").getroot()
+    fontspec = root.find(".//fontspec")
+    assert fontspec is not None, "no fontspec element in XML output"
+    assert fontspec.get("family") == malicious_font, (
+        "XML family attribute did not preserve/escape the font name: %r"
+        % fontspec.get("family")
+    )
+    assert root.find(".//script") is None, "injected element in XML output"
+
+    # Valid non-ASCII font names must be preserved.
+    utf8_name = "Müller Sans&Co"
+    utf8_pdf = tmp / "utf8.pdf"
+    make_pdf(utf8_pdf, "M#C3#BCller#20Sans#26Co")
+    utf8_html = tmp / "utf8-html"
+    convert(utf8_pdf, utf8_html, "-noframes", "-c")
+    assert utf8_name.encode("utf-8") in (utf8_html / "out.html").read_bytes(), (
+        "non-ASCII font name was not preserved in HTML output"
+    )
+    utf8_xml = tmp / "utf8-xml"
+    convert(utf8_pdf, utf8_xml, "-xml")
+    root = ET.parse(utf8_xml / "out.xml").getroot()
+    assert root.find(".//fontspec").get("family") == utf8_name
+
+    simsun_name = "SimSun-宋体"
+    simsun_pdf = tmp / "simsun.pdf"
+    make_pdf(simsun_pdf, "SimSun#2D#e5#ae#8b#e4#bd#93")
+    simsun_html = tmp / "simsun-html"
+    convert(simsun_pdf, simsun_html, "-noframes", "-c")
+    assert simsun_name.encode("utf-8") in (simsun_html / "out.html").read_bytes()
+
+    gbk_pdf = tmp / "gbk.pdf"
+    make_pdf(gbk_pdf, "#CB#CE#CC#E5")
+    gbk_xml = tmp / "gbk-xml"
+    convert(gbk_pdf, gbk_xml, "-xml")
+    assert b'family="\xcb\xce\xcc\xe5"' in (gbk_xml / "out.xml").read_bytes(), (
+        "raw non-UTF-8 font-name bytes were not preserved in XML output"
+    )
+
+    # CVE-2026-158801: invalid date metadata must not be emitted raw.
+    date_pdf = tmp / "date.pdf"
+    make_pdf(
+        date_pdf,
+        "Helvetica",
+        dates=[("ModDate", 'D:bad"><script>document.title="SCRIPT RAN"</script>')],
+    )
+    date_html = tmp / "date-html"
+    convert(date_pdf, date_html, "-noframes", "-c")
+    html = (date_html / "out.html").read_bytes()
+    assert b"<script" not in html.lower(), "injected script tag via date metadata"
+    assert b'<meta name="date"' not in html, "invalid date metadata was emitted"
+
+    # An invalid /ModDate with a valid /CreationDate still falls back to it.
+    fallback_pdf = tmp / "fallback.pdf"
+    make_pdf(
+        fallback_pdf,
+        "Helvetica",
+        dates=[
+            ("ModDate", 'D:invalid"><script>x</script>'),
+            ("CreationDate", "D:20261224195959+00'00'"),
+        ],
+    )
+    fallback_html = tmp / "fallback-html"
+    convert(fallback_pdf, fallback_html, "-noframes", "-c")
+    html = (fallback_html / "out.html").read_bytes()
+    assert (
+        b'<meta name="date" content="2026-12-24T19:59:59+00:00"/>' in html
+    ), "valid /CreationDate fallback was not emitted"
