@@ -1,14 +1,16 @@
-poppler (22.12.0-2+deb12u3deepin4) unstable; urgency=medium
+poppler (22.12.0-2+deb12u3deepin5) unstable; urgency=medium
 
-  * fix(cve): CVE-2026-158800 (medium) - pdftohtml: Filter /BaseFont
+  * fix(cve): CVE-2026-158800 (medium) - pdftohtml: Escape /BaseFont
     font name written into CSS style element   Upstream:
     https://gitlab.freedesktop.org/poppler/poppler/-/work_items/1917
   * fix(cve): CVE-2026-158801 (medium) - pdftohtml: Escape metadata
     written into HTML meta elements (no upstream fix available; AI self-
     authored patch)   Upstream:
     https://gitlab.freedesktop.org/poppler/poppler/-/work_items/1916
+  * Add a pdftohtml autopkgtest covering the CVE-2026-158800 and
+    CVE-2026-158801 fixes.
 
- -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 19:32:13 +0800
+ -- deepin-ci-robot <packages@deepin.org>  Fri, 25 Dec 2026 15:55:00 +0800
 
 poppler (22.12.0-2+deb12u3deepin3) unstable; urgency=medium
 

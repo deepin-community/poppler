@@ -9,3 +9,6 @@ Depends: build-essential, pkg-config, libpoppler-qt5-dev, cups-filters:native
 
 Tests: qt6
 Depends: build-essential, pkg-config, libpoppler-qt6-dev, cups-filters:native
+
+Tests: pdftohtml
+Depends: poppler-utils, python3
